@@ -20,6 +20,7 @@ import { generateReply, generateVisionReply, getApiKey, setApiKey, setOwnerMode,
 import { speak } from './ai-agent-engine/speech.js?v=20261118-5';
 import { MotionController } from './motion-controller/motion-controller.js?v=20261113-9';
 import { loadMemory, buildGreeting, memoryContext } from './memory/greeting.js?v=20261118-1';
+import { generatePhotoId, buildShownEpisode, normalizeShownList, mergeShownLists } from './photo-link.js?v=20261129-1';
 
 const stage = document.getElementById('stage');
 const container = document.getElementById('canvas-container');
@@ -195,16 +196,16 @@ function loadLocalEpisodes() {
   }
 }
 
-function saveShownEpisode(text, userText) {
+function saveShownEpisode(text, userText, photoId) {
   if (!memoryEnabled()) return; // オーナーモードでない端末では記憶しない（反応はするが残さない）
   const episodes = loadLocalEpisodes();
-  episodes.push({
+  episodes.push(buildShownEpisode({
     id: `ep_${Date.now().toString(36)}${Math.floor(Math.random() * 10000)}`,
     date: new Date().toISOString(),
-    kind: 'shown',
     text,
-    userText: userText || '',
-  });
+    userText,
+    photoId, // 元写真への参照（photo_id）。無い経路ではフィールド自体を持たない
+  }));
   try {
     localStorage.setItem(EPISODES_KEY, JSON.stringify(episodes.slice(-MAX_LOCAL_EPISODES)));
   } catch { /* 保存できなくても体験は止めない */ }
@@ -284,19 +285,10 @@ async function syncShownEpisodes() {
     } else if (res.status !== 404) {
       throw new Error(`GitHub GET ${res.status}`);
     }
-    const norm = (list) => list
-      .filter((i) => i && i.date && i.text)
-      .map((i) => ({ date: i.date, kind: 'shown', text: i.text }))
-      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
-    const seen = new Set();
-    const merged = [];
-    for (const item of norm([...remote, ...loadLocalEpisodes()])) {
-      const key = `${String(item.date).slice(0, 10)}|${item.text}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      merged.push(item);
-    }
-    if (JSON.stringify(merged) === JSON.stringify(norm(remote))) {
+    // 正規化・マージは photo-link.js に集約。photo（photo_id）がある項目は参照を保持する。
+    // 同期で外に出るのは photo_id だけで、写真の画像データは送らない（アップロードは無効）。
+    const merged = mergeShownLists(remote, loadLocalEpisodes());
+    if (JSON.stringify(merged) === JSON.stringify(normalizeShownList(remote))) {
       setSyncStatus(`見せた記憶は同期済み（${merged.length}件）。`);
       return;
     }
@@ -357,6 +349,7 @@ let hasPlaceTarget = false;
 let journeyMode = 'walk'; // タップ時点の総距離で決める移動モード（途中では切り替えない）
 let photoMode = false;
 let lastPhotoFrame = null; // 撮影した静止画（カメラのみ）—「写真を見せる」の認識用
+let lastPhotoId = null; // 直近に撮影・保存した写真の photo_id（エピソードとの紐付け用）
 let photoShowBusy = false;
 
 const marker = new THREE.Mesh(
@@ -819,7 +812,15 @@ async function showToHowl() {
     const reply = await generateVisionReply(frame, userText);
     clearShowRetry();
     say(reply.text, reply.emotion);
-    saveShownEpisode(reply.text, userText); // 覚える：反応をエピソードとして保存
+    // ライブの「見せる」のフレームは従来その場限りだったが、エピソードと紐付けるため
+    // 写真レコードとして端末内に残す（上限ローテーションに乗る。アップロードはしない）。
+    let shownPhotoId = null;
+    if (memoryEnabled() && frame) {
+      shownPhotoId = generatePhotoId();
+      const image = `data:${frame.mimeType};base64,${frame.data}`;
+      storePhoto({ date: new Date().toISOString(), image, frame, photo_id: shownPhotoId }).catch(() => {});
+    }
+    saveShownEpisode(reply.text, userText, shownPhotoId); // 覚える：反応をエピソードとして保存
     refreshMemCtx(); // 以後の会話で「前に見せてもらった物」に触れられるようにする
     if (userText) userInput.value = '';
   } catch (err) {
@@ -918,7 +919,7 @@ exportButton.addEventListener('click', () => {
     statusLine.textContent = '見せた記憶はまだない。';
     return;
   }
-  const data = episodes.map((e) => ({ date: e.date, kind: 'shown', text: e.text }));
+  const data = normalizeShownList(episodes); // 同期と同じ形式（photo がある項目は参照も含む）
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -958,10 +959,23 @@ async function listPhotos() {
     req.onsuccess = () => resolve(req.result || []);
     req.onerror = () => reject(req.error);
   });
+  // photo_id 導入前に保存されたレコードには採番して保存し直す（エピソードとの紐付け用）。
+  const missing = all.filter((p) => p && !p.photo_id);
+  if (missing.length) {
+    missing.forEach((p) => { p.photo_id = generatePhotoId(); });
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(PHOTO_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(PHOTO_STORE_NAME);
+      missing.forEach((p) => store.put(p));
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    }).catch(() => {});
+  }
   return all.sort((a, b) => (a.date < b.date ? 1 : -1)); // 新しい順
 }
 
 async function storePhoto(record) {
+  if (!record.photo_id) record.photo_id = generatePhotoId();
   const db = await openPhotoDb();
   await new Promise((resolve, reject) => {
     const tx = db.transaction(PHOTO_STORE_NAME, 'readwrite');
@@ -980,6 +994,7 @@ async function storePhoto(record) {
       tx.onerror = () => reject(tx.error);
     });
   }
+  return record; // photo_id を含む保存レコードを返す（エピソードとの紐付け用）
 }
 
 async function deleteStoredPhoto(id) {
@@ -1047,7 +1062,7 @@ galleryShowButton.addEventListener('click', async () => {
     const reply = await generateVisionReply(photo.frame, '');
     galleryReaction.textContent = reply.text;
     say(reply.text, reply.emotion);
-    saveShownEpisode(reply.text, ''); // 覚える（記録はオーナーモードの端末のみ）
+    saveShownEpisode(reply.text, '', photo.photo_id || null); // 覚える（記録はオーナーモードの端末のみ）
     refreshMemCtx();
   } catch (err) {
     galleryReaction.textContent = `よく見えなかった。もう一度試してくれ。（${err.message}）`;
@@ -1106,6 +1121,7 @@ function capturePhoto() {
   // 認識用に、カメラだけのフレームも別に残す（合成写真にはオオカミが写り込むため）。
   // ライブ映像の「見せる」より静止画の方がブレず、認識が安定する。
   lastPhotoFrame = null;
+  lastPhotoId = null;
   if (cameraManager.isRunning && cameraVideo.readyState >= 2 && cameraVideo.videoWidth) {
     const vw = cameraVideo.videoWidth;
     const vh = cameraVideo.videoHeight;
@@ -1129,7 +1145,8 @@ function capturePhoto() {
     sc.height = Math.round(out.height * sScale);
     sc.getContext('2d').drawImage(out, 0, 0, sc.width, sc.height);
     const storedImage = sc.toDataURL('image/jpeg', 0.82);
-    storePhoto({ date: new Date().toISOString(), image: storedImage, frame: lastPhotoFrame }).catch(() => {});
+    lastPhotoId = generatePhotoId();
+    storePhoto({ date: new Date().toISOString(), image: storedImage, frame: lastPhotoFrame, photo_id: lastPhotoId }).catch(() => {});
   } catch { /* 保存に失敗しても撮影自体は続ける */ }
 
   const url = out.toDataURL('image/png');
@@ -1155,7 +1172,7 @@ photoShowButton.addEventListener('click', async () => {
     const reply = await generateVisionReply(lastPhotoFrame, '');
     photoReaction.textContent = reply.text;
     say(reply.text, reply.emotion);
-    saveShownEpisode(reply.text, ''); // 覚える（記録はオーナーモードの端末のみ）
+    saveShownEpisode(reply.text, '', lastPhotoId); // 覚える（記録はオーナーモードの端末のみ）
     refreshMemCtx();
   } catch (err) {
     const kind = classifyError(err);
