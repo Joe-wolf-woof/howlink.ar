@@ -5,12 +5,13 @@
  * - 写真レコードとエピソードは共通の photo_id（不透明な参照文字列）で結び付ける。
  * - 同期フォーマットは {date, kind, text, photo?}。photo は任意フィールドで、
  *   無い旧データは従来どおり読み込める（後方互換）。
- * - 写真バイト列のアップロードは無効（PHOTO_UPLOAD_ENABLED = false）。
- *   端末の外に出るのは photo_id だけで、画像そのものは出ない。
+ * - 写真バイト列のアップロードは PHOTO_UPLOAD_ENABLED で制御する
+ *   （2026-12-01 に有効化）。有効時は photo-upload.js 経由でのみ、
+ *   オーナー端末から非公開リポジトリ（howlink-photos）へ送信される。
  * このモジュールは DOM・通信に依存しない純粋関数のみで構成し、単体テスト可能にする。
  */
 
-export const PHOTO_UPLOAD_ENABLED = false;
+export const PHOTO_UPLOAD_ENABLED = true;
 
 /** 写真の一意な ID を採番する（例：ph_<時刻base36><乱数base36>）。 */
 export function generatePhotoId() {

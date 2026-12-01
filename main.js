@@ -20,7 +20,7 @@ import { generateReply, generateVisionReply, getApiKey, setApiKey, setOwnerMode,
 import { speak } from './ai-agent-engine/speech.js?v=20261118-5';
 import { MotionController } from './motion-controller/motion-controller.js?v=20261113-9';
 import { loadMemory, buildGreeting, memoryContext } from './memory/greeting.js?v=20261118-1';
-import { generatePhotoId, buildShownEpisode, normalizeShownList, mergeShownLists, PHOTO_UPLOAD_ENABLED, isPhotoId } from './photo-link.js?v=20261129-1';
+import { generatePhotoId, buildShownEpisode, normalizeShownList, mergeShownLists, PHOTO_UPLOAD_ENABLED, isPhotoId } from './photo-link.js?v=20261201-2';
 import { syncPhotos, PHOTO_TOKEN_KEY, UPLOADED_PHOTOS_KEY, PHOTO_SKIP_LOG_KEY } from './photo-upload.js?v=20261201-1';
 
 const stage = document.getElementById('stage');
