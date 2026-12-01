@@ -94,6 +94,12 @@
       <p class="settings-desc">GitHubトークンを保存すると、「見せた記憶」が自動で同期され、ハウルのX投稿にも反映されます。トークンはこのブラウザの中にだけ保存されます。</p>
       <p id="sync-status" class="settings-desc"></p>
       <div class="settings-row" style="margin-top:12px">
+        <input id="gh-photo-token-input" type="password" placeholder="GitHub token（写真アップロード用）" />
+        <button id="save-gh-photo-token-button">保存</button>
+      </div>
+      <p class="settings-desc">写真専用の非公開リポジトリ（howlink-photos）用のトークンです。上の同期用トークンとは別に、このブラウザの中にだけ保存されます。写真アップロードは現在無効化されているため、このトークンを使った送信はまだ行われません。</p>
+      <p id="photo-sync-status" class="settings-desc"></p>
+      <div class="settings-row" style="margin-top:12px">
         <input id="owner-pass-input" type="password" placeholder="オーナーの合言葉（記憶の有効化用）" />
         <button id="set-owner-pass-button">合言葉を設定</button>
       </div>
@@ -111,6 +117,6 @@
     </div>
   </footer>
 
-  <script type="module" src="./main.js?v=20261129-1"></script>
+  <script type="module" src="./main.js?v=20261201-1"></script>
 </body>
 </html>

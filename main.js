@@ -20,7 +20,8 @@ import { generateReply, generateVisionReply, getApiKey, setApiKey, setOwnerMode,
 import { speak } from './ai-agent-engine/speech.js?v=20261118-5';
 import { MotionController } from './motion-controller/motion-controller.js?v=20261113-9';
 import { loadMemory, buildGreeting, memoryContext } from './memory/greeting.js?v=20261118-1';
-import { generatePhotoId, buildShownEpisode, normalizeShownList, mergeShownLists } from './photo-link.js?v=20261129-1';
+import { generatePhotoId, buildShownEpisode, normalizeShownList, mergeShownLists, PHOTO_UPLOAD_ENABLED, isPhotoId } from './photo-link.js?v=20261129-1';
+import { syncPhotos, PHOTO_TOKEN_KEY, UPLOADED_PHOTOS_KEY, PHOTO_SKIP_LOG_KEY } from './photo-upload.js?v=20261201-1';
 
 const stage = document.getElementById('stage');
 const container = document.getElementById('canvas-container');
@@ -42,6 +43,9 @@ const saveKeyButton = document.getElementById('save-key-button');
 const exportButton = document.getElementById('export-button');
 const ghTokenInput = document.getElementById('gh-token-input');
 const saveGhTokenButton = document.getElementById('save-gh-token-button');
+const ghPhotoTokenInput = document.getElementById('gh-photo-token-input');
+const saveGhPhotoTokenButton = document.getElementById('save-gh-photo-token-button');
+const photoSyncStatus = document.getElementById('photo-sync-status');
 const ownerPassInput = document.getElementById('owner-pass-input');
 const setOwnerPassButton = document.getElementById('set-owner-pass-button');
 const toggleOwnerButton = document.getElementById('toggle-owner-button');
@@ -259,7 +263,8 @@ let syncRunning = false;
 
 function scheduleSync() {
   if (syncTimer) clearTimeout(syncTimer);
-  syncTimer = setTimeout(syncShownEpisodes, 1200);
+  // エピソード同期と写真アップロードは独立に呼ぶ（片方の失敗が他方を止めない）。
+  syncTimer = setTimeout(() => { syncShownEpisodes(); runPhotoSync(); }, 1200);
 }
 
 async function syncShownEpisodes() {
@@ -307,6 +312,83 @@ async function syncShownEpisodes() {
     setSyncStatus('見せた記憶の同期に失敗した（次回また試す）。');
   } finally {
     syncRunning = false;
+  }
+}
+
+// --- 写真のアップロード（非公開リポジトリ howlink-photos へ。設計 Phase 1-4） ---
+// エピソード同期とは独立した経路。トークンは同期用とは別の第2トークン
+// （写真リポジトリ専用の fine-grained PAT）で、localStorage のキーも分ける。
+// PHOTO_UPLOAD_ENABLED が false の間は runPhotoSync が入口で遮断し、
+// 写真の画像データが端末の外に出ることはない（有効化は後段の判断）。
+function getPhotoToken() {
+  try { return localStorage.getItem(PHOTO_TOKEN_KEY) || ''; } catch { return ''; }
+}
+
+function setPhotoToken(v) {
+  try {
+    if (v) localStorage.setItem(PHOTO_TOKEN_KEY, v);
+    else localStorage.removeItem(PHOTO_TOKEN_KEY);
+  } catch { /* 保存できなくても体験は止めない */ }
+}
+
+function getUploadedPhotoIds() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(UPLOADED_PHOTOS_KEY) || '[]');
+    return new Set(Array.isArray(arr) ? arr.filter(isPhotoId) : []);
+  } catch { return new Set(); }
+}
+
+function addUploadedPhotoId(id) {
+  try {
+    const ids = getUploadedPhotoIds();
+    ids.add(id);
+    localStorage.setItem(UPLOADED_PHOTOS_KEY, JSON.stringify([...ids]));
+  } catch { /* 保存できなくても体験は止めない */ }
+}
+
+function recordPhotoSkip(entry) {
+  try {
+    const arr = JSON.parse(localStorage.getItem(PHOTO_SKIP_LOG_KEY) || '[]');
+    arr.push({ ...entry, at: new Date().toISOString() });
+    localStorage.setItem(PHOTO_SKIP_LOG_KEY, JSON.stringify(arr.slice(-50)));
+  } catch { /* 記録できなくても体験は止めない */ }
+}
+
+function setPhotoSyncStatus(text) {
+  if (photoSyncStatus) photoSyncStatus.textContent = text;
+}
+
+let photoSyncRunning = false;
+
+async function runPhotoSync() {
+  if (!PHOTO_UPLOAD_ENABLED) {
+    setPhotoSyncStatus('写真アップロードは現在無効化されています（写真が端末の外に出ることはありません）。');
+    return;
+  }
+  if (photoSyncRunning) return;
+  if (!memoryEnabled()) return; // オーナーモードでない端末からは送らない
+  photoSyncRunning = true;
+  try {
+    const photos = await listPhotos().catch(() => []);
+    const r = await syncPhotos({
+      token: getPhotoToken(),
+      episodes: loadLocalEpisodes(),
+      photos,
+      uploadedIds: getUploadedPhotoIds(),
+      onUploaded: addUploadedPhotoId,
+      onSkip: recordPhotoSkip,
+    });
+    if (r.status === 'no-token') {
+      setPhotoSyncStatus('写真用トークンが未設定です。');
+    } else if (r.failed.length) {
+      setPhotoSyncStatus(`写真のアップロードに失敗した（${r.failed.length}件、次回また試す）。`);
+    } else {
+      setPhotoSyncStatus(`写真は同期済み（新規${r.uploaded.length}件・既存${r.already.length}件・サイズ超過スキップ${r.skipped.length}件）。`);
+    }
+  } catch {
+    setPhotoSyncStatus('写真の同期に失敗した（次回また試す）。');
+  } finally {
+    photoSyncRunning = false;
   }
 }
 
@@ -858,6 +940,12 @@ saveGhTokenButton.addEventListener('click', async () => {
   setGhToken(ghTokenInput.value.trim());
   statusLine.textContent = 'GitHubトークンを保存した。';
   await syncShownEpisodes();
+});
+ghPhotoTokenInput.value = getPhotoToken();
+saveGhPhotoTokenButton.addEventListener('click', async () => {
+  setPhotoToken(ghPhotoTokenInput.value.trim());
+  statusLine.textContent = '写真用トークンを保存した。';
+  await runPhotoSync();
 });
 
 // --- 設定（オーナーロック） ---
